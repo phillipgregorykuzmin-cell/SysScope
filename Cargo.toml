@@ -3,6 +3,10 @@ name = "sysscope-rust"
 version = "0.1.0"
 edition = "2021"
 
+[[bin]]
+name = "sysscope-rust"
+path = "src/sysscope-rust.rs"
+
 [dependencies]
 dirs = "6"
 eframe = "0.33"
