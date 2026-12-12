@@ -1,4 +1,3 @@
-// src/main.rs
 use std::{
     path::{Path, PathBuf},
     time::{Duration, Instant},
