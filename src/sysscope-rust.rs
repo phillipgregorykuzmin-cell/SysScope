@@ -4,15 +4,14 @@ use std::time::{Duration, Instant};
 use eframe::egui::{self, Color32, CornerRadius, RichText, Sense};
 use sysinfo::{Disks, System};
 
-const BACKGROUND: Color32 = Color32::from_rgb(0x0d, 0x14, 0x20);
-const CARD: Color32 = Color32::from_rgb(0x16, 0x22, 0x32);
-const TRACK: Color32 = Color32::from_rgb(0x2a, 0x3a, 0x4e);
-const CPU_ACCENT: Color32 = Color32::from_rgb(0x59, 0xd6, 0xc3);
-const MEMORY_ACCENT: Color32 = Color32::from_rgb(0x7d, 0xb5, 0xff);
-const STORAGE_ACCENT: Color32 = Color32::from_rgb(0xb7, 0x9a, 0xff);
-const TEXT: Color32 = Color32::from_rgb(0xe9, 0xf0, 0xf8);
-const MUTED: Color32 = Color32::from_rgb(0x9b, 0xad, 0xc2);
-const STATUS: Color32 = CPU_ACCENT;
+const BACKGROUND: Color32 = Color32::from_rgb(0x18, 0x18, 0x25);
+const CARD: Color32 = Color32::from_rgb(0x1e, 0x1e, 0x2e);
+const TRACK: Color32 = Color32::from_rgb(0x31, 0x32, 0x44);
+const TEXT: Color32 = Color32::from_rgb(0xcd, 0xd6, 0xf4);
+const MUTED: Color32 = Color32::from_rgb(0xa6, 0xad, 0xc8);
+const CPU_ACCENT: Color32 = Color32::from_rgb(0xa6, 0xe3, 0xa1);
+const MEMORY_ACCENT: Color32 = Color32::from_rgb(0x89, 0xb4, 0xfa);
+const STORAGE_ACCENT: Color32 = Color32::from_rgb(0xcb, 0xa6, 0xf7);
 
 struct SysScope {
     system: System,
@@ -87,48 +86,50 @@ impl SysScope {
         self.last_refresh = Instant::now();
     }
 
-    fn metric_card(ui: &mut egui::Ui, title: &str, value: f32, detail: &str, accent: Color32) {
+    fn metric_card(
+        ui: &mut egui::Ui,
+        title: &str,
+        detail: &str,
+        value: f32,
+        accent: Color32,
+    ) {
         egui::Frame::NONE
             .fill(CARD)
-            .corner_radius(CornerRadius::same(10))
-            .inner_margin(egui::Margin::same(12))
+            .corner_radius(CornerRadius::same(12))
+            .inner_margin(egui::Margin::same(16))
             .show(ui, |ui| {
-                ui.set_min_height(142.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(title).size(16.0).strong().color(TEXT));
 
-                ui.label(
-                    RichText::new(title.to_uppercase())
-                        .size(11.0)
-                        .strong()
-                        .color(accent),
-                );
+                    ui.with_layout(
+                        egui::Layout::right_to_left(egui::Align::Center),
+                        |ui| {
+                            ui.label(RichText::new(detail).size(13.0).color(MUTED));
+                        },
+                    );
+                });
 
-                ui.add_space(12.0);
-
-                ui.label(
-                    RichText::new(format!("{:.0}%", value.clamp(0.0, 100.0)))
-                        .size(28.0)
-                        .strong()
-                        .color(TEXT),
-                );
-
-                ui.add_space(4.0);
-                ui.label(RichText::new(detail).size(10.0).color(MUTED));
-                ui.add_space(12.0);
+                ui.add_space(10.0);
 
                 let (rect, _) = ui.allocate_exact_size(
-                    egui::vec2(ui.available_width().max(0.0), 7.0),
+                    egui::vec2(ui.available_width().max(0.0), 24.0),
                     Sense::hover(),
                 );
-                ui.painter().rect_filled(rect, CornerRadius::same(3), TRACK);
 
-                let fill_width = rect.width() * (value / 100.0).clamp(0.0, 1.0);
+                ui.painter()
+                    .rect_filled(rect, CornerRadius::same(8), TRACK);
+
+                let percent = value.clamp(0.0, 100.0);
+                let fill_width = rect.width() * (percent / 100.0);
+
                 if fill_width > 0.0 {
                     let fill_rect = egui::Rect::from_min_max(
                         rect.min,
                         egui::pos2(rect.left() + fill_width, rect.bottom()),
                     );
+
                     ui.painter()
-                        .rect_filled(fill_rect, CornerRadius::same(3), accent);
+                        .rect_filled(fill_rect, CornerRadius::same(8), accent);
                 }
             });
     }
@@ -145,57 +146,132 @@ impl eframe::App for SysScope {
             .frame(
                 egui::Frame::NONE
                     .fill(BACKGROUND)
-                    .inner_margin(egui::Margin::same(16)),
+                    .inner_margin(egui::Margin::same(22)),
             )
             .show(ctx, |ui| {
-                ui.spacing_mut().item_spacing.y = 8.0;
-                ui.spacing_mut().item_spacing.x = 10.0;
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.vertical(|ui| {
+                                ui.label(
+                                    RichText::new("SysScope")
+                                        .size(30.0)
+                                        .strong()
+                                        .color(TEXT),
+                                );
+                                ui.label(
+                                    RichText::new("System overview")
+                                        .size(14.0)
+                                        .color(MUTED),
+                                );
+                            });
 
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("SysScope").size(24.0).strong().color(TEXT));
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    ui.label(
+                                        RichText::new("LIVE")
+                                            .size(13.0)
+                                            .strong()
+                                            .color(CPU_ACCENT),
+                                    );
+                                },
+                            );
+                        });
 
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(RichText::new("LIVE").size(10.0).strong().color(STATUS));
+                        ui.add_space(22.0);
+
+                        Self::metric_card(
+                            ui,
+                            "CPU Usage",
+                            &format!("{:.1}% processor load", self.cpu),
+                            self.cpu,
+                            CPU_ACCENT,
+                        );
+
+                        ui.add_space(12.0);
+
+                        Self::metric_card(
+                            ui,
+                            "RAM Usage",
+                            &format!(
+                                "{:.1} GB / {:.1} GB  ({}%)",
+                                self.ram_used_gb,
+                                self.ram_total_gb,
+                                self.ram_percent
+                            ),
+                            self.ram_percent as f32,
+                            MEMORY_ACCENT,
+                        );
+
+                        ui.add_space(12.0);
+
+                        Self::metric_card(
+                            ui,
+                            "Storage",
+                            &format!(
+                                "{:.1}% used  |  {:.1} GB free",
+                                self.storage_percent,
+                                self.storage_free_gb
+                            ),
+                            self.storage_percent,
+                            STORAGE_ACCENT,
+                        );
+
+                        ui.add_space(14.0);
+                        ui.label(
+                            RichText::new("Metrics refresh every second")
+                                .size(12.0)
+                                .color(MUTED),
+                        );
                     });
-                });
-
-                ui.label(RichText::new("SYSTEM OVERVIEW").size(10.0).color(MUTED));
-                ui.add_space(16.0);
-
-                ui.columns(3, |columns| {
-                    Self::metric_card(
-                        &mut columns[0],
-                        "CPU",
-                        self.cpu,
-                        "processor load",
-                        CPU_ACCENT,
-                    );
-                    Self::metric_card(
-                        &mut columns[1],
-                        "Memory",
-                        self.ram_percent as f32,
-                        &format!("{:.1} / {:.1} GB", self.ram_used_gb, self.ram_total_gb),
-                        MEMORY_ACCENT,
-                    );
-                    Self::metric_card(
-                        &mut columns[2],
-                        "Storage",
-                        self.storage_percent,
-                        &format!("{:.0} GB free", self.storage_free_gb),
-                        STORAGE_ACCENT,
-                    );
-                });
             });
     }
+}
+
+fn install_clean_font(ctx: &egui::Context) -> std::io::Result<()> {
+    let font_paths = [
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+    ];
+
+    let font_path = font_paths
+        .iter()
+        .copied()
+        .find(|path| Path::new(path).is_file())
+        .ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "Install DejaVu Sans or Liberation Sans to use the SysScope font",
+            )
+        })?;
+
+    let font_bytes = std::fs::read(font_path)?;
+    let mut fonts = egui::FontDefinitions::default();
+
+    fonts.font_data.insert(
+        "SysScopeSans".to_owned(),
+        egui::FontData::from_owned(font_bytes).into(),
+    );
+    fonts
+        .families
+        .entry(egui::FontFamily::Proportional)
+        .or_default()
+        .insert(0, "SysScopeSans".to_owned());
+
+    ctx.set_fonts(fonts);
+    Ok(())
 }
 
 fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("SysScope")
-            .with_inner_size([680.0, 340.0])
-            .with_min_inner_size([440.0, 300.0]),
-        persist_window: true,
+            .with_inner_size([640.0, 500.0])
+            .with_min_inner_size([400.0, 400.0]),
+        persist_window: false,
         ..Default::default()
     };
 
@@ -203,17 +279,7 @@ fn main() -> eframe::Result<()> {
         "SysScope",
         options,
         Box::new(|creation_context| {
-            let mut fonts = egui::FontDefinitions::default();
-            fonts.font_data.insert(
-                "Inter".to_owned(),
-                egui::FontData::from_static(include_bytes!("../assets/Inter-Variable.ttf")).into(),
-            );
-            fonts
-                .families
-                .entry(egui::FontFamily::Proportional)
-                .or_default()
-                .insert(0, "Inter".to_owned());
-            creation_context.egui_ctx.set_fonts(fonts);
+            install_clean_font(&creation_context.egui_ctx)?;
             Ok(Box::new(SysScope::new()))
         }),
     )
