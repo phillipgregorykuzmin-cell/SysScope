@@ -1,12 +1,16 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use eframe::egui::{self, Color32, FontId, RichText, Rounding, Sense};
+use eframe::egui::{self, Color32, RichText, Rounding, Sense};
 use sysinfo::{Disks, System};
 
-const BACKGROUND: Color32 = Color32::from_rgb(0x1e, 0x1e, 0x2e);
-const TRACK: Color32 = Color32::from_rgb(0x31, 0x32, 0x44);
-const CHUNK: Color32 = Color32::from_rgb(0x89, 0xb4, 0xfa);
+const BACKGROUND: Color32 = Color32::from_rgb(0x11, 0x13, 0x18);
+const CARD: Color32 = Color32::from_rgb(0x19, 0x1d, 0x24);
+const TRACK: Color32 = Color32::from_rgb(0x2a, 0x30, 0x3a);
+const ACCENT: Color32 = Color32::from_rgb(0x8b, 0xb4, 0xf8);
+const TEXT: Color32 = Color32::from_rgb(0xe6, 0xe9, 0xef);
+const MUTED: Color32 = Color32::from_rgb(0x91, 0x98, 0xa6);
+const STATUS: Color32 = Color32::from_rgb(0xa6, 0xda, 0x95);
 
 struct SysScope {
     system: System,
@@ -17,6 +21,7 @@ struct SysScope {
     ram_used_gb: f64,
     ram_total_gb: f64,
     storage_percent: f32,
+    storage_free_gb: f64,
 }
 
 impl SysScope {
@@ -30,7 +35,9 @@ impl SysScope {
             ram_used_gb: 0.0,
             ram_total_gb: 0.0,
             storage_percent: 0.0,
+            storage_free_gb: 0.0,
         };
+
         app.refresh_stats();
         app
     }
@@ -44,6 +51,7 @@ impl SysScope {
 
         let used = self.system.used_memory();
         let total = self.system.total_memory();
+
         self.ram_percent = if total > 0 {
             ((used as f64 / total as f64) * 100.0).round() as u32
         } else {
@@ -51,6 +59,9 @@ impl SysScope {
         };
         self.ram_used_gb = used as f64 / 1024_f64.powi(3);
         self.ram_total_gb = total as f64 / 1024_f64.powi(3);
+
+        self.storage_percent = 0.0;
+        self.storage_free_gb = 0.0;
 
         let root = Path::new("/");
         if let Some(disk) = self
@@ -60,42 +71,78 @@ impl SysScope {
             .find(|disk| disk.mount_point() == root)
             .or_else(|| self.disks.list().first())
         {
-            let disk_total = disk.total_space();
-            self.storage_percent = if disk_total > 0 {
-                ((disk_total - disk.available_space()) as f64 / disk_total as f64 * 100.0)
-                    as f32
+            let total = disk.total_space();
+            let available = disk.available_space();
+
+            self.storage_percent = if total > 0 {
+                ((total.saturating_sub(available) as f64 / total as f64) * 100.0) as f32
             } else {
                 0.0
             };
+            self.storage_free_gb = available as f64 / 1024_f64.powi(3);
         }
 
         self.last_refresh = Instant::now();
     }
 
-    fn add_label(ui: &mut egui::Ui, text: String, size: f32, bold: bool, width: f32) {
-        let mut rich = RichText::new(text).size(size).color(Color32::WHITE);
-        if bold {
-            rich = rich.strong();
-        }
-        ui.add_sized(
-            [width, size * 1.45],
-            egui::Label::new(rich),
-        );
-    }
+    fn metric_card(
+        ui: &mut egui::Ui,
+        title: &str,
+        value: f32,
+        detail: &str,
+    ) {
+        egui::Frame::none()
+            .fill(CARD)
+            .rounding(Rounding::same(10.0))
+            .inner_margin(egui::Margin::same(14.0))
+            .show(ui, |ui| {
+                ui.set_min_height(142.0);
 
-    fn add_bar(ui: &mut egui::Ui, value: f32, width: f32, height: f32) {
-        let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), Sense::hover());
-        let rounding = Rounding::same(5.0);
-        ui.painter().rect_filled(rect, rounding, TRACK);
+                ui.label(
+                    RichText::new(title.to_uppercase())
+                        .size(11.0)
+                        .color(MUTED)
+                        .monospace(),
+                );
 
-        let filled_width = rect.width() * (value / 100.0).clamp(0.0, 1.0);
-        if filled_width > 0.0 {
-            let filled = egui::Rect::from_min_max(
-                rect.min,
-                egui::pos2(rect.left() + filled_width, rect.bottom()),
-            );
-            ui.painter().rect_filled(filled, rounding, CHUNK);
-        }
+                ui.add_space(12.0);
+
+                ui.label(
+                    RichText::new(format!("{:.0}%", value.clamp(0.0, 100.0)))
+                        .size(28.0)
+                        .strong()
+                        .color(TEXT)
+                        .monospace(),
+                );
+
+                ui.add_space(4.0);
+
+                ui.label(
+                    RichText::new(detail)
+                        .size(10.0)
+                        .color(MUTED)
+                        .monospace(),
+                );
+
+                ui.add_space(12.0);
+
+                let (rect, _) = ui.allocate_exact_size(
+                    egui::vec2(ui.available_width(), 5.0),
+                    Sense::hover(),
+                );
+                ui.painter()
+                    .rect_filled(rect, Rounding::same(3.0), TRACK);
+
+                let fill_width = rect.width() * (value / 100.0).clamp(0.0, 1.0);
+                if fill_width > 0.0 {
+                    let fill_rect = egui::Rect::from_min_max(
+                        rect.min,
+                        egui::pos2(rect.left() + fill_width, rect.bottom()),
+                    );
+                    ui.painter()
+                        .rect_filled(fill_rect, Rounding::same(3.0), ACCENT);
+                }
+            });
     }
 }
 
@@ -110,50 +157,68 @@ impl eframe::App for SysScope {
             .frame(
                 egui::Frame::none()
                     .fill(BACKGROUND)
-                    .inner_margin(egui::Margin::same(9.0)),
+                    .inner_margin(egui::Margin::same(20.0)),
             )
             .show(ctx, |ui| {
-                ui.spacing_mut().item_spacing.y = 6.0;
-                let width = ui.available_width();
-                let window_width = width + 18.0;
-                let scale = (window_width / 600.0).clamp(0.75, 1.5);
-                let title_size = 28.0 * scale;
-                let label_size = 16.0 * scale;
+                ui.spacing_mut().item_spacing.y = 8.0;
 
-                let label_height = title_size * 1.45 + label_size * 1.45 * 3.0;
-                let gaps = ui.spacing().item_spacing.y * 6.0;
-                let bar_height = ((ui.available_height() - label_height - gaps) / 3.0).max(18.0);
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new("SysScope")
+                            .size(24.0)
+                            .strong()
+                            .color(TEXT)
+                            .monospace(),
+                    );
 
-                Self::add_label(ui, "SysScope".to_owned(), title_size, true, width);
-                Self::add_label(
-                    ui,
-                    format!("CPU Usage: {:.1}%", self.cpu),
-                    label_size,
-                    false,
-                    width,
+                    ui.with_layout(
+                        egui::Layout::right_to_left(egui::Align::Center),
+                        |ui| {
+                            ui.label(
+                                RichText::new("LIVE")
+                                    .size(10.0)
+                                    .strong()
+                                    .color(STATUS)
+                                    .monospace(),
+                            );
+                        },
+                    );
+                });
+
+                ui.label(
+                    RichText::new("SYSTEM OVERVIEW")
+                        .size(10.0)
+                        .color(MUTED)
+                        .monospace(),
                 );
-                Self::add_bar(ui, self.cpu, width, bar_height);
 
-                Self::add_label(
-                    ui,
-                    format!(
-                        "RAM Usage: {:.1} GB / {:.1} GB ({}%)",
-                        self.ram_used_gb, self.ram_total_gb, self.ram_percent
-                    ),
-                    label_size,
-                    false,
-                    width,
-                );
-                Self::add_bar(ui, self.ram_percent as f32, width, bar_height);
+                ui.add_space(16.0);
 
-                Self::add_label(
-                    ui,
-                    format!("Storage Used: {:.1}%", self.storage_percent),
-                    label_size,
-                    false,
-                    width,
-                );
-                Self::add_bar(ui, self.storage_percent, width, bar_height);
+                ui.columns(3, |columns| {
+                    Self::metric_card(
+                        &mut columns[0],
+                        "CPU",
+                        self.cpu,
+                        "processor load",
+                    );
+
+                    Self::metric_card(
+                        &mut columns[1],
+                        "Memory",
+                        self.ram_percent as f32,
+                        &format!(
+                            "{:.1} / {:.1} GB",
+                            self.ram_used_gb, self.ram_total_gb
+                        ),
+                    );
+
+                    Self::metric_card(
+                        &mut columns[2],
+                        "Storage",
+                        self.storage_percent,
+                        &format!("{:.0} GB free", self.storage_free_gb),
+                    );
+                });
             });
     }
 }
@@ -161,15 +226,15 @@ impl eframe::App for SysScope {
 fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("SysScope System Analyzer")
-            .with_inner_size([600.0, 450.0])
-            .with_min_inner_size([400.0, 300.0]),
+            .with_title("SysScope")
+            .with_inner_size([600.0, 320.0])
+            .with_min_inner_size([400.0, 260.0]),
         persist_window: true,
         ..Default::default()
     };
 
     eframe::run_native(
-        "SysScope System Analyzer",
+        "SysScope",
         options,
         Box::new(|_creation_context| Box::new(SysScope::new())),
     )
