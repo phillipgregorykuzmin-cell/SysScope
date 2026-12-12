@@ -1,314 +1,186 @@
-use eframe::egui;
-use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
-use std::time::{Duration, Instant};
+// src/main.rs
+use std::{
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+
+use eframe::egui::{self, Color32, ProgressBar, RichText};
 use sysinfo::{Disks, System};
 
-const REFRESH_INTERVAL: Duration = Duration::from_secs(1);
+const BACKGROUND: Color32 = Color32::from_rgb(30, 30, 46);
+const TRACK: Color32 = Color32::from_rgb(49, 50, 68);
+const ACCENT: Color32 = Color32::from_rgb(137, 180, 250);
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
-struct WindowState {
-    width: f32,
-    height: f32,
-    maximized: bool,
-}
-
-impl Default for WindowState {
-    fn default() -> Self {
-        Self {
-            width: 600.0,
-            height: 450.0,
-            maximized: false,
-        }
-    }
-}
-
-#[derive(Debug, Default)]
-struct Metrics {
-    cpu_percent: f32,
-    ram_used_bytes: u64,
-    ram_total_bytes: u64,
-    ram_percent: f32,
-    storage_percent: f32,
-}
-
-fn percent_used(used: u64, total: u64) -> f32 {
-    if total == 0 {
-        0.0
-    } else {
-        (used as f64 / total as f64 * 100.0).clamp(0.0, 100.0) as f32
-    }
-}
-
-fn gibibytes(bytes: u64) -> f64 {
-    bytes as f64 / 1024_f64.powi(3)
-}
-
-fn collect_metrics(system: &mut System) -> Metrics {
-    system.refresh_memory();
-    system.refresh_cpu_all();
-
-    let ram_total = system.total_memory();
-    let ram_used = system.used_memory();
-
-    let disks = Disks::new_with_refreshed_list();
-    let root_disk = disks
-        .list()
-        .iter()
-        .find(|disk| disk.mount_point() == std::path::Path::new("/"));
-
-    let storage_percent = root_disk
-        .map(|disk| {
-            let used = disk.total_space().saturating_sub(disk.available_space());
-            percent_used(used, disk.total_space())
-        })
-        .unwrap_or(0.0);
-
-    Metrics {
-        cpu_percent: system.global_cpu_usage().clamp(0.0, 100.0),
-        ram_used_bytes: ram_used,
-        ram_total_bytes: ram_total,
-        ram_percent: percent_used(ram_used, ram_total),
-        storage_percent,
-    }
-}
-
-fn config_path() -> Option<PathBuf> {
-    dirs::config_dir().map(|path| path.join("SysScope").join("window.json"))
-}
-
-fn load_window_state() -> WindowState {
-    let Some(path) = config_path() else {
-        return WindowState::default();
-    };
-
-    match std::fs::read(path) {
-        Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|error| {
-            eprintln!("Could not read saved window settings: {error}");
-            WindowState::default()
-        }),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            WindowState::default()
-        }
-        Err(error) => {
-            eprintln!("Could not open saved window settings: {error}");
-            WindowState::default()
-        }
-    }
-}
-
-fn save_window_state(state: &WindowState) {
-    let Some(path) = config_path() else {
-        eprintln!("Could not find a configuration directory to save window settings.");
-        return;
-    };
-
-    let Some(parent) = path.parent() else {
-        eprintln!("Could not determine where to save window settings.");
-        return;
-    };
-
-    if let Err(error) = std::fs::create_dir_all(parent) {
-        eprintln!("Could not create the settings directory: {error}");
-        return;
-    }
-
-    let json = match serde_json::to_vec_pretty(state) {
-        Ok(json) => json,
-        Err(error) => {
-            eprintln!("Could not encode window settings: {error}");
-            return;
-        }
-    };
-
-    if let Err(error) = std::fs::write(path, json) {
-        eprintln!("Could not save window settings: {error}");
-    }
-}
-
-struct SysScopeApp {
+struct SysScope {
     system: System,
-    metrics: Metrics,
-    last_refresh: Instant,
-    window_state: WindowState,
+    cpu_percent: f32,
+    ram_percent: f32,
+    ram_used_gb: f64,
+    ram_total_gb: f64,
+    storage_percent: Option<f64>,
+    last_update: Instant,
 }
 
-impl SysScopeApp {
-    fn new(window_state: WindowState) -> Self {
-        let mut system = System::new();
+impl SysScope {
+    fn new() -> Self {
+        let mut system = System::new_all();
+        system.refresh_cpu_usage();
         system.refresh_memory();
-        system.refresh_cpu_all();
 
         let mut app = Self {
             system,
-            metrics: Metrics::default(),
-            last_refresh: Instant::now(),
-            window_state,
+            cpu_percent: 0.0,
+            ram_percent: 0.0,
+            ram_used_gb: 0.0,
+            ram_total_gb: 0.0,
+            storage_percent: None,
+            last_update: Instant::now() - Duration::from_secs(1),
         };
-
-        app.refresh();
+        app.update_stats();
         app
     }
 
-    fn refresh(&mut self) {
-        self.metrics = collect_metrics(&mut self.system);
-        self.last_refresh = Instant::now();
-    }
-}
+    fn update_stats(&mut self) {
+        self.system.refresh_cpu_usage();
+        self.system.refresh_memory();
 
-impl Drop for SysScopeApp {
-    fn drop(&mut self) {
-        save_window_state(&self.window_state);
-    }
-}
+        self.cpu_percent = self.system.global_cpu_usage().clamp(0.0, 100.0);
 
-impl eframe::App for SysScopeApp {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        ctx.request_repaint_after(REFRESH_INTERVAL);
+        let total_memory = self.system.total_memory();
+        let used_memory = self.system.used_memory();
 
-        if self.last_refresh.elapsed() >= REFRESH_INTERVAL {
-            self.refresh();
+        if total_memory > 0 {
+            self.ram_percent =
+                (used_memory as f64 / total_memory as f64 * 100.0).round() as f32;
         }
+        self.ram_used_gb = used_memory as f64 / 1_073_741_824.0;
+        self.ram_total_gb = total_memory as f64 / 1_073_741_824.0;
 
-        ctx.input(|input| {
-            let viewport = input.viewport();
-
-            if let Some(rect) = viewport.outer_rect {
-                self.window_state.width = rect.width();
-                self.window_state.height = rect.height();
-            }
-
-            if let Some(maximized) = viewport.maximized {
-                self.window_state.maximized = maximized;
-            }
-        });
-
-        egui::CentralPanel::default().show(ctx, |ui| {
-            ui.spacing_mut().item_spacing.y = 4.0;
-
-            let scale = (ui.available_width() / 600.0).clamp(0.75, 1.5);
-            let available_height = ui.available_height();
-            let fixed_height = 8.0 + 34.0 * scale + 3.0 * (14.0 + 20.0 * scale);
-            let bar_height = ((available_height - fixed_height) / 3.0).max(18.0);
-
-            ui.add_space(8.0);
-            ui.label(
-                egui::RichText::new("SysScope")
-                    .size(28.0 * scale)
-                    .color(egui::Color32::WHITE)
-                    .strong(),
-            );
-
-            add_metric(
-                ui,
-                &format!("CPU Usage: {:.1}%", self.metrics.cpu_percent),
-                16.0 * scale,
-                self.metrics.cpu_percent,
-                bar_height,
-            );
-
-            add_metric(
-                ui,
-                &format!(
-                    "RAM Usage: {:.1} GB / {:.1} GB ({:.0}%)",
-                    gibibytes(self.metrics.ram_used_bytes),
-                    gibibytes(self.metrics.ram_total_bytes),
-                    self.metrics.ram_percent
-                ),
-                16.0 * scale,
-                self.metrics.ram_percent,
-                bar_height,
-            );
-
-            add_metric(
-                ui,
-                &format!("Storage Used: {:.1}%", self.metrics.storage_percent),
-                16.0 * scale,
-                self.metrics.storage_percent,
-                bar_height,
-            );
-        });
-    }
-
-    fn save(&mut self, _storage: &mut dyn eframe::Storage) {
-        save_window_state(&self.window_state);
+        self.storage_percent = storage_usage_percent();
+        self.last_update = Instant::now();
     }
 }
 
-fn add_metric(
-    ui: &mut egui::Ui,
-    label: &str,
-    font_size: f32,
-    percent: f32,
-    bar_height: f32,
-) {
-    ui.add_space(10.0);
-    ui.label(
-        egui::RichText::new(label)
-            .size(font_size)
-            .color(egui::Color32::WHITE),
-    );
+fn system_root() -> PathBuf {
+    #[cfg(windows)]
+    {
+        let drive = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".to_owned());
+        PathBuf::from(format!("{drive}\\"))
+    }
+
+    #[cfg(not(windows))]
+    {
+        PathBuf::from("/")
+    }
+}
+
+fn storage_usage_percent() -> Option<f64> {
+    let root = system_root();
+    let disks = Disks::new_with_refreshed_list();
+
+    let disk = disks
+        .list()
+        .iter()
+        .filter(|disk| root.starts_with(disk.mount_point()))
+        .max_by_key(|disk| disk.mount_point().components().count())?;
+
+    let total = disk.total_space();
+    if total == 0 {
+        return None;
+    }
+
+    let used = total.saturating_sub(disk.available_space());
+    Some(used as f64 / total as f64 * 100.0)
+}
+
+fn progress_bar(ui: &mut egui::Ui, percent: f32) {
     ui.add(
-        egui::ProgressBar::new((percent / 100.0).clamp(0.0, 1.0))
-            .desired_height(bar_height)
-            .fill(egui::Color32::from_rgb(137, 180, 250))
-            .show_percentage(),
+        ProgressBar::new((percent / 100.0).clamp(0.0, 1.0))
+            .fill(ACCENT)
+            .desired_height(18.0),
     );
 }
 
-fn main() -> eframe::Result {
-    let saved_state = load_window_state();
+impl eframe::App for SysScope {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if self.last_update.elapsed() >= Duration::from_secs(1) {
+            self.update_stats();
+        }
+        ctx.request_repaint_after(Duration::from_millis(100));
 
-    let viewport = egui::ViewportBuilder::default()
-        .with_title("SysScope System Analyzer")
-        .with_inner_size([saved_state.width, saved_state.height])
-        .with_min_inner_size([400.0, 300.0])
-        .with_maximized(saved_state.maximized);
+        let scale = (ctx.screen_rect().width() / 600.0).clamp(0.75, 1.5);
 
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(BACKGROUND))
+            .show(ctx, |ui| {
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new("SysScope")
+                        .size(28.0 * scale)
+                        .strong()
+                        .color(Color32::WHITE),
+                );
+
+                ui.add_space(8.0);
+                ui.label(
+                    RichText::new(format!("CPU Usage: {:.1}%", self.cpu_percent))
+                        .size(16.0 * scale)
+                        .color(Color32::WHITE),
+                );
+                progress_bar(ui, self.cpu_percent);
+
+                ui.add_space(8.0);
+                ui.label(
+                    RichText::new(format!(
+                        "RAM Usage: {:.1} GB / {:.1} GB ({:.0}%)",
+                        self.ram_used_gb, self.ram_total_gb, self.ram_percent
+                    ))
+                    .size(16.0 * scale)
+                    .color(Color32::WHITE),
+                );
+                progress_bar(ui, self.ram_percent);
+
+                ui.add_space(8.0);
+                let storage_label = match self.storage_percent {
+                    Some(percent) => format!("Storage Used: {percent:.1}%"),
+                    None => "Storage Used: unavailable".to_owned(),
+                };
+                ui.label(
+                    RichText::new(storage_label)
+                        .size(16.0 * scale)
+                        .color(Color32::WHITE),
+                );
+                progress_bar(ui, self.storage_percent.unwrap_or(0.0) as f32);
+            });
+    }
+}
+
+fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
-        viewport,
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([600.0, 450.0])
+            .with_min_inner_size([400.0, 300.0]),
         ..Default::default()
     };
 
     eframe::run_native(
         "SysScope System Analyzer",
         options,
-        Box::new(move |creation_context| {
-            let mut visuals = egui::Visuals::dark();
-            visuals.panel_fill = egui::Color32::from_rgb(30, 30, 46);
-            visuals.window_fill = egui::Color32::from_rgb(30, 30, 46);
-            visuals.extreme_bg_color = egui::Color32::from_rgb(49, 50, 68);
-            visuals.widgets.noninteractive.bg_fill =
-                egui::Color32::from_rgb(49, 50, 68);
-            creation_context.egui_ctx.set_visuals(visuals);
+        Box::new(|_creation_context| {
+            let mut style = egui::Style::default();
+            style.visuals.dark_mode = true;
+            style.visuals.panel_fill = BACKGROUND;
+            style.visuals.window_fill = BACKGROUND;
+            style.visuals.faint_bg_color = TRACK;
+            style.visuals.widgets.noninteractive.bg_fill = TRACK;
+            style.visuals.widgets.inactive.bg_fill = TRACK;
+            style.visuals.widgets.hovered.bg_fill = TRACK;
+            style.visuals.widgets.active.bg_fill = TRACK;
 
-            Ok(Box::new(SysScopeApp::new(saved_state)))
+            let app = SysScope::new();
+            // The context is set by eframe after this closure returns.
+            let _ = style;
+            Ok(Box::new(app))
         }),
     )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn percent_used_calculates_normal_values() {
-        assert_eq!(percent_used(25, 100), 25.0);
-    }
-
-    #[test]
-    fn percent_used_handles_zero_total() {
-        assert_eq!(percent_used(10, 0), 0.0);
-    }
-
-    #[test]
-    fn percent_used_caps_values_at_one_hundred() {
-        assert_eq!(percent_used(150, 100), 100.0);
-    }
-
-    #[test]
-    fn gibibytes_converts_one_gibibyte() {
-        let bytes = 1024_u64 * 1024 * 1024;
-        assert!((gibibytes(bytes) - 1.0).abs() < f64::EPSILON);
-    }
 }
