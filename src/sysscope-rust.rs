@@ -92,32 +92,46 @@ impl SysScope {
         detail: &str,
         value: f32,
         accent: Color32,
+        scale: f32,
     ) {
+        let padding = (16.0 * scale).round() as i8;
+        let compact = ui.available_width() < 460.0 * scale;
+
         egui::Frame::NONE
             .fill(CARD)
-            .corner_radius(CornerRadius::same(12))
-            .inner_margin(egui::Margin::same(16))
+            .corner_radius(CornerRadius::same((12.0 * scale).round() as u8))
+            .inner_margin(egui::Margin::same(padding))
             .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(title).size(16.0).strong().color(TEXT));
+                if compact {
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new(title).size(16.0 * scale).strong().color(TEXT));
+                        ui.label(RichText::new(detail).size(13.0 * scale).color(MUTED));
+                    });
+                } else {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(title).size(16.0 * scale).strong().color(TEXT));
 
-                    ui.with_layout(
-                        egui::Layout::right_to_left(egui::Align::Center),
-                        |ui| {
-                            ui.label(RichText::new(detail).size(13.0).color(MUTED));
-                        },
-                    );
-                });
+                        ui.with_layout(
+                            egui::Layout::right_to_left(egui::Align::Center),
+                            |ui| {
+                                ui.label(RichText::new(detail).size(13.0 * scale).color(MUTED));
+                            },
+                        );
+                    });
+                }
 
-                ui.add_space(10.0);
+                ui.add_space(10.0 * scale);
 
                 let (rect, _) = ui.allocate_exact_size(
-                    egui::vec2(ui.available_width().max(0.0), 24.0),
+                    egui::vec2(ui.available_width().max(0.0), 24.0 * scale),
                     Sense::hover(),
                 );
 
-                ui.painter()
-                    .rect_filled(rect, CornerRadius::same(8), TRACK);
+                ui.painter().rect_filled(
+                    rect,
+                    CornerRadius::same((8.0 * scale).round() as u8),
+                    TRACK,
+                );
 
                 let percent = value.clamp(0.0, 100.0);
                 let fill_width = rect.width() * (percent / 100.0);
@@ -128,8 +142,11 @@ impl SysScope {
                         egui::pos2(rect.left() + fill_width, rect.bottom()),
                     );
 
-                    ui.painter()
-                        .rect_filled(fill_rect, CornerRadius::same(8), accent);
+                    ui.painter().rect_filled(
+                        fill_rect,
+                        CornerRadius::same((8.0 * scale).round() as u8),
+                        accent,
+                    );
                 }
             });
     }
@@ -142,11 +159,16 @@ impl eframe::App for SysScope {
         }
         ctx.request_repaint_after(Duration::from_secs(1));
 
+        let window_size = ctx.content_rect().size();
+        let scale = (window_size.x / 640.0)
+            .min(window_size.y / 500.0)
+            .clamp(0.75, 1.4);
+
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::NONE
                     .fill(BACKGROUND)
-                    .inner_margin(egui::Margin::same(22)),
+                    .inner_margin(egui::Margin::same((22.0 * scale).round() as i8)),
             )
             .show(ctx, |ui| {
                 egui::ScrollArea::vertical()
@@ -156,13 +178,13 @@ impl eframe::App for SysScope {
                             ui.vertical(|ui| {
                                 ui.label(
                                     RichText::new("SysScope")
-                                        .size(30.0)
+                                        .size(30.0 * scale)
                                         .strong()
                                         .color(TEXT),
                                 );
                                 ui.label(
                                     RichText::new("System overview")
-                                        .size(14.0)
+                                        .size(14.0 * scale)
                                         .color(MUTED),
                                 );
                             });
@@ -172,7 +194,7 @@ impl eframe::App for SysScope {
                                 |ui| {
                                     ui.label(
                                         RichText::new("LIVE")
-                                            .size(13.0)
+                                            .size(13.0 * scale)
                                             .strong()
                                             .color(CPU_ACCENT),
                                     );
@@ -180,7 +202,7 @@ impl eframe::App for SysScope {
                             );
                         });
 
-                        ui.add_space(22.0);
+                        ui.add_space(22.0 * scale);
 
                         Self::metric_card(
                             ui,
@@ -188,81 +210,46 @@ impl eframe::App for SysScope {
                             &format!("{:.1}% processor load", self.cpu),
                             self.cpu,
                             CPU_ACCENT,
+                            scale,
                         );
 
-                        ui.add_space(12.0);
+                        ui.add_space(12.0 * scale);
 
                         Self::metric_card(
                             ui,
                             "RAM Usage",
                             &format!(
                                 "{:.1} GB / {:.1} GB  ({}%)",
-                                self.ram_used_gb,
-                                self.ram_total_gb,
-                                self.ram_percent
+                                self.ram_used_gb, self.ram_total_gb, self.ram_percent
                             ),
                             self.ram_percent as f32,
                             MEMORY_ACCENT,
+                            scale,
                         );
 
-                        ui.add_space(12.0);
+                        ui.add_space(12.0 * scale);
 
                         Self::metric_card(
                             ui,
                             "Storage",
                             &format!(
                                 "{:.1}% used  |  {:.1} GB free",
-                                self.storage_percent,
-                                self.storage_free_gb
+                                self.storage_percent, self.storage_free_gb
                             ),
                             self.storage_percent,
                             STORAGE_ACCENT,
+                            scale,
                         );
 
-                        ui.add_space(14.0);
+                        ui.add_space(14.0 * scale);
                         ui.label(
                             RichText::new("Metrics refresh every second")
-                                .size(12.0)
+                                .size(12.0 * scale)
                                 .color(MUTED),
                         );
                     });
             });
     }
-}
-
-fn install_clean_font(ctx: &egui::Context) -> std::io::Result<()> {
-    let font_paths = [
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-        "/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf",
-        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
-    ];
-
-    let font_path = font_paths
-        .iter()
-        .copied()
-        .find(|path| Path::new(path).is_file())
-        .ok_or_else(|| {
-            std::io::Error::new(
-                std::io::ErrorKind::NotFound,
-                "Install DejaVu Sans or Liberation Sans to use the SysScope font",
-            )
-        })?;
-
-    let font_bytes = std::fs::read(font_path)?;
-    let mut fonts = egui::FontDefinitions::default();
-
-    fonts.font_data.insert(
-        "SysScopeSans".to_owned(),
-        egui::FontData::from_owned(font_bytes).into(),
-    );
-    fonts
-        .families
-        .entry(egui::FontFamily::Proportional)
-        .or_default()
-        .insert(0, "SysScopeSans".to_owned());
-
-    ctx.set_fonts(fonts);
-    Ok(())
 }
 
 fn main() -> eframe::Result<()> {
@@ -278,9 +265,6 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         "SysScope",
         options,
-        Box::new(|creation_context| {
-            install_clean_font(&creation_context.egui_ctx)?;
-            Ok(Box::new(SysScope::new()))
-        }),
+        Box::new(|_creation_context| Ok(Box::new(SysScope::new()))),
     )
 }
