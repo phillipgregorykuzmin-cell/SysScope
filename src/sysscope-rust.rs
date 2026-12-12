@@ -59,10 +59,8 @@ fn collect_metrics(system: &mut System) -> Metrics {
 
     let storage_percent = root_disk
         .map(|disk| {
-            percent_used(
-                disk.total_space().saturating_sub(disk.available_space()),
-                disk.total_space(),
-            )
+            let used = disk.total_space().saturating_sub(disk.available_space());
+            percent_used(used, disk.total_space())
         })
         .unwrap_or(0.0);
 
@@ -186,11 +184,16 @@ impl eframe::App for SysScopeApp {
         });
 
         egui::CentralPanel::default().show(ctx, |ui| {
+            ui.spacing_mut().item_spacing.y = 4.0;
+
             let scale = (ui.available_width() / 600.0).clamp(0.75, 1.5);
+            let available_height = ui.available_height();
+            let fixed_height = 8.0 + 34.0 * scale + 3.0 * (14.0 + 20.0 * scale);
+            let bar_height = ((available_height - fixed_height) / 3.0).max(18.0);
 
             ui.add_space(8.0);
             ui.label(
-                egui::RichText::new("SysSscope Rust")
+                egui::RichText::new("SysScope")
                     .size(28.0 * scale)
                     .color(egui::Color32::WHITE)
                     .strong(),
@@ -201,6 +204,7 @@ impl eframe::App for SysScopeApp {
                 &format!("CPU Usage: {:.1}%", self.metrics.cpu_percent),
                 16.0 * scale,
                 self.metrics.cpu_percent,
+                bar_height,
             );
 
             add_metric(
@@ -213,6 +217,7 @@ impl eframe::App for SysScopeApp {
                 ),
                 16.0 * scale,
                 self.metrics.ram_percent,
+                bar_height,
             );
 
             add_metric(
@@ -220,6 +225,7 @@ impl eframe::App for SysScopeApp {
                 &format!("Storage Used: {:.1}%", self.metrics.storage_percent),
                 16.0 * scale,
                 self.metrics.storage_percent,
+                bar_height,
             );
         });
     }
@@ -229,7 +235,13 @@ impl eframe::App for SysScopeApp {
     }
 }
 
-fn add_metric(ui: &mut egui::Ui, label: &str, font_size: f32, percent: f32) {
+fn add_metric(
+    ui: &mut egui::Ui,
+    label: &str,
+    font_size: f32,
+    percent: f32,
+    bar_height: f32,
+) {
     ui.add_space(10.0);
     ui.label(
         egui::RichText::new(label)
@@ -238,8 +250,9 @@ fn add_metric(ui: &mut egui::Ui, label: &str, font_size: f32, percent: f32) {
     );
     ui.add(
         egui::ProgressBar::new((percent / 100.0).clamp(0.0, 1.0))
-            .desired_height(18.0)
-            .fill(egui::Color32::from_rgb(137, 180, 250)),
+            .desired_height(bar_height)
+            .fill(egui::Color32::from_rgb(137, 180, 250))
+            .show_percentage(),
     );
 }
 
@@ -247,7 +260,7 @@ fn main() -> eframe::Result {
     let saved_state = load_window_state();
 
     let viewport = egui::ViewportBuilder::default()
-        .with_title("SysSscope Rust")
+        .with_title("SysScope System Analyzer")
         .with_inner_size([saved_state.width, saved_state.height])
         .with_min_inner_size([400.0, 300.0])
         .with_maximized(saved_state.maximized);
@@ -258,12 +271,15 @@ fn main() -> eframe::Result {
     };
 
     eframe::run_native(
-        "SysSscope Rust",
+        "SysScope System Analyzer",
         options,
         Box::new(move |creation_context| {
             let mut visuals = egui::Visuals::dark();
             visuals.panel_fill = egui::Color32::from_rgb(30, 30, 46);
             visuals.window_fill = egui::Color32::from_rgb(30, 30, 46);
+            visuals.extreme_bg_color = egui::Color32::from_rgb(49, 50, 68);
+            visuals.widgets.noninteractive.bg_fill =
+                egui::Color32::from_rgb(49, 50, 68);
             creation_context.egui_ctx.set_visuals(visuals);
 
             Ok(Box::new(SysScopeApp::new(saved_state)))
