@@ -105,13 +105,25 @@ fn save_window_state(state: &WindowState) {
         return;
     };
 
-    let result = (|| {
-        std::fs::create_dir_all(path.parent()?)?;
-        let json = serde_json::to_vec_pretty(state)?;
-        std::fs::write(path, json)
-    })();
+    let Some(parent) = path.parent() else {
+        eprintln!("Could not determine where to save window settings.");
+        return;
+    };
 
-    if let Err(error) = result {
+    if let Err(error) = std::fs::create_dir_all(parent) {
+        eprintln!("Could not create the settings directory: {error}");
+        return;
+    }
+
+    let json = match serde_json::to_vec_pretty(state) {
+        Ok(json) => json,
+        Err(error) => {
+            eprintln!("Could not encode window settings: {error}");
+            return;
+        }
+    };
+
+    if let Err(error) = std::fs::write(path, json) {
         eprintln!("Could not save window settings: {error}");
     }
 }
@@ -135,6 +147,7 @@ impl SysScopeApp {
             last_refresh: Instant::now(),
             window_state,
         };
+
         app.refresh();
         app
     }
