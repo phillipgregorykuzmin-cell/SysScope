@@ -1,270 +1,261 @@
+use eframe::egui;
+use std::collections::VecDeque;
 use std::path::Path;
 use std::time::{Duration, Instant};
-
-use eframe::egui::{self, Color32, CornerRadius, RichText, Sense};
 use sysinfo::{Disks, System};
 
-const BACKGROUND: Color32 = Color32::from_rgb(0x18, 0x18, 0x25);
-const CARD: Color32 = Color32::from_rgb(0x1e, 0x1e, 0x2e);
-const TRACK: Color32 = Color32::from_rgb(0x31, 0x32, 0x44);
-const TEXT: Color32 = Color32::from_rgb(0xcd, 0xd6, 0xf4);
-const MUTED: Color32 = Color32::from_rgb(0xa6, 0xad, 0xc8);
-const CPU_ACCENT: Color32 = Color32::from_rgb(0xa6, 0xe3, 0xa1);
-const MEMORY_ACCENT: Color32 = Color32::from_rgb(0x89, 0xb4, 0xfa);
-const STORAGE_ACCENT: Color32 = Color32::from_rgb(0xcb, 0xa6, 0xf7);
+const BG: egui::Color32 = egui::Color32::from_rgb(15, 17, 21);
+const PANEL_BG: egui::Color32 = egui::Color32::from_rgb(24, 27, 34);
+const BORDER: egui::Color32 = egui::Color32::from_rgb(45, 50, 62);
+const TEXT_PRIMARY: egui::Color32 = egui::Color32::from_rgb(230, 234, 240);
+const TEXT_MUTED: egui::Color32 = egui::Color32::from_rgb(140, 148, 165);
+
+const CPU_COLOR: egui::Color32 = egui::Color32::from_rgb(56, 189, 248);
+const CPU_FILL: egui::Color32 = egui::Color32::from_rgba_premultiplied(56, 189, 248, 35);
+
+const RAM_COLOR: egui::Color32 = egui::Color32::from_rgb(52, 211, 153);
+const RAM_FILL: egui::Color32 = egui::Color32::from_rgba_premultiplied(52, 211, 153, 35);
+
+const STORAGE_COLOR: egui::Color32 = egui::Color32::from_rgb(251, 191, 36);
+const STORAGE_FILL: egui::Color32 = egui::Color32::from_rgba_premultiplied(251, 191, 36, 35);
+
+const HISTORY_LEN: usize = 60;
+const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
 
 struct SysScope {
-    system: System,
+    sys: System,
     disks: Disks,
-    last_refresh: Instant,
-    cpu: f32,
-    ram_percent: u32,
-    ram_used_gb: f64,
-    ram_total_gb: f64,
-    storage_percent: f32,
-    storage_free_gb: f64,
+    last_tick: Instant,
+
+    cpu_hist: VecDeque<f32>,
+    ram_hist: VecDeque<f32>,
+    storage_hist: VecDeque<f32>,
+
+    cpu_usage: f32,
+    ram_used: f64,
+    ram_total: f64,
+    disk_used: f64,
+    disk_total: f64,
 }
 
 impl SysScope {
-    fn new() -> Self {
-        let mut app = Self {
-            system: System::new_all(),
-            disks: Disks::new_with_refreshed_list(),
-            last_refresh: Instant::now() - Duration::from_secs(1),
-            cpu: 0.0,
-            ram_percent: 0,
-            ram_used_gb: 0.0,
-            ram_total_gb: 0.0,
-            storage_percent: 0.0,
-            storage_free_gb: 0.0,
-        };
+    fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        let mut visuals = egui::Visuals::dark();
+        visuals.panel_fill = BG;
+        visuals.override_text_color = Some(TEXT_PRIMARY);
+        cc.egui_ctx.set_visuals(visuals);
 
-        app.refresh_stats();
+        let mut app = Self {
+            sys: System::new_all(),
+            disks: Disks::new_with_refreshed_list(),
+            last_tick: Instant::now(),
+            cpu_hist: VecDeque::from(vec![0.0; HISTORY_LEN]),
+            ram_hist: VecDeque::from(vec![0.0; HISTORY_LEN]),
+            storage_hist: VecDeque::from(vec![0.0; HISTORY_LEN]),
+            cpu_usage: 0.0,
+            ram_used: 0.0,
+            ram_total: 0.0,
+            disk_used: 0.0,
+            disk_total: 0.0,
+        };
+        app.refresh();
         app
     }
 
-    fn refresh_stats(&mut self) {
-        self.system.refresh_cpu_all();
-        self.system.refresh_memory();
-        self.disks = Disks::new_with_refreshed_list();
+    fn refresh(&mut self) {
+        self.sys.refresh_cpu_usage();
+        self.sys.refresh_memory();
+        self.disks.refresh(true);
 
-        self.cpu = self.system.global_cpu_usage();
+        self.cpu_usage = self.sys.global_cpu_usage().clamp(0.0, 100.0);
+        push_history(&mut self.cpu_hist, self.cpu_usage);
 
-        let used = self.system.used_memory();
-        let total = self.system.total_memory();
+        self.ram_used = self.sys.used_memory() as f64 / GIB;
+        self.ram_total = self.sys.total_memory() as f64 / GIB;
+        push_history(&mut self.ram_hist, pct(self.ram_used, self.ram_total));
 
-        self.ram_percent = if total > 0 {
-            ((used as f64 / total as f64) * 100.0).round() as u32
-        } else {
-            0
-        };
-        self.ram_used_gb = used as f64 / 1024_f64.powi(3);
-        self.ram_total_gb = total as f64 / 1024_f64.powi(3);
-
-        self.storage_percent = 0.0;
-        self.storage_free_gb = 0.0;
-
-        let root = Path::new("/");
-        if let Some(disk) = self
+        let root = self
             .disks
-            .list()
             .iter()
-            .find(|disk| disk.mount_point() == root)
-            .or_else(|| self.disks.list().first())
-        {
-            let total = disk.total_space();
-            let available = disk.available_space();
+            .find(|d| d.mount_point() == Path::new("/"))
+            .or_else(|| self.disks.first());
 
-            self.storage_percent = if total > 0 {
-                ((total.saturating_sub(available) as f64 / total as f64) * 100.0) as f32
-            } else {
-                0.0
-            };
-            self.storage_free_gb = available as f64 / 1024_f64.powi(3);
+        if let Some(d) = root {
+            let total = d.total_space() as f64;
+            let used = total - d.available_space() as f64;
+            self.disk_used = used / GIB;
+            self.disk_total = total / GIB;
         }
-
-        self.last_refresh = Instant::now();
-    }
-
-    fn metric_card(
-        ui: &mut egui::Ui,
-        title: &str,
-        detail: &str,
-        value: f32,
-        accent: Color32,
-        scale: f32,
-    ) {
-        let padding = (16.0 * scale).round() as i8;
-        let compact = ui.available_width() < 460.0 * scale;
-
-        egui::Frame::NONE
-            .fill(CARD)
-            .corner_radius(CornerRadius::same((12.0 * scale).round() as u8))
-            .inner_margin(egui::Margin::same(padding))
-            .show(ui, |ui| {
-                if compact {
-                    ui.vertical(|ui| {
-                        ui.label(RichText::new(title).size(16.0 * scale).strong().color(TEXT));
-                        ui.label(RichText::new(detail).size(13.0 * scale).color(MUTED));
-                    });
-                } else {
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(title).size(16.0 * scale).strong().color(TEXT));
-
-                        ui.with_layout(
-                            egui::Layout::right_to_left(egui::Align::Center),
-                            |ui| {
-                                ui.label(RichText::new(detail).size(13.0 * scale).color(MUTED));
-                            },
-                        );
-                    });
-                }
-
-                ui.add_space(10.0 * scale);
-
-                let (rect, _) = ui.allocate_exact_size(
-                    egui::vec2(ui.available_width().max(0.0), 24.0 * scale),
-                    Sense::hover(),
-                );
-
-                ui.painter().rect_filled(
-                    rect,
-                    CornerRadius::same((8.0 * scale).round() as u8),
-                    TRACK,
-                );
-
-                let percent = value.clamp(0.0, 100.0);
-                let fill_width = rect.width() * (percent / 100.0);
-
-                if fill_width > 0.0 {
-                    let fill_rect = egui::Rect::from_min_max(
-                        rect.min,
-                        egui::pos2(rect.left() + fill_width, rect.bottom()),
-                    );
-
-                    ui.painter().rect_filled(
-                        fill_rect,
-                        CornerRadius::same((8.0 * scale).round() as u8),
-                        accent,
-                    );
-                }
-            });
+        push_history(&mut self.storage_hist, pct(self.disk_used, self.disk_total));
     }
 }
 
 impl eframe::App for SysScope {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        if self.last_refresh.elapsed() >= Duration::from_secs(1) {
-            self.refresh_stats();
+        if self.last_tick.elapsed() >= Duration::from_secs(1) {
+            self.refresh();
+            self.last_tick = Instant::now();
         }
         ctx.request_repaint_after(Duration::from_secs(1));
 
-        let window_size = ctx.content_rect().size();
-        let scale = (window_size.x / 640.0)
-            .min(window_size.y / 500.0)
-            .clamp(0.75, 1.4);
+        let frame = egui::Frame::central_panel(&ctx.style())
+            .fill(BG)
+            .inner_margin(16.0);
 
-        egui::CentralPanel::default()
-            .frame(
-                egui::Frame::NONE
-                    .fill(BACKGROUND)
-                    .inner_margin(egui::Margin::same((22.0 * scale).round() as i8)),
-            )
-            .show(ctx, |ui| {
-                egui::ScrollArea::vertical()
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.vertical(|ui| {
-                                ui.label(
-                                    RichText::new("SysScope")
-                                        .size(30.0 * scale)
-                                        .strong()
-                                        .color(TEXT),
-                                );
-                                ui.label(
-                                    RichText::new("System overview")
-                                        .size(14.0 * scale)
-                                        .color(MUTED),
-                                );
-                            });
+        egui::CentralPanel::default().frame(frame).show(ctx, |ui| {
+            ui.label(egui::RichText::new("SysScope").size(26.0).strong());
+            ui.add_space(10.0);
 
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    ui.label(
-                                        RichText::new("LIVE")
-                                            .size(13.0 * scale)
-                                            .strong()
-                                            .color(CPU_ACCENT),
-                                    );
-                                },
-                            );
-                        });
+            let label_size = 17.0;
+            let reserved_for_labels = 145.0;
+            let graph_h = ((ui.available_height() - reserved_for_labels) / 3.0).max(55.0);
 
-                        ui.add_space(22.0 * scale);
-
-                        Self::metric_card(
-                            ui,
-                            "CPU Usage",
-                            &format!("{:.1}% processor load", self.cpu),
-                            self.cpu,
-                            CPU_ACCENT,
-                            scale,
-                        );
-
-                        ui.add_space(12.0 * scale);
-
-                        Self::metric_card(
-                            ui,
-                            "RAM Usage",
-                            &format!(
-                                "{:.1} GB / {:.1} GB  ({}%)",
-                                self.ram_used_gb, self.ram_total_gb, self.ram_percent
-                            ),
-                            self.ram_percent as f32,
-                            MEMORY_ACCENT,
-                            scale,
-                        );
-
-                        ui.add_space(12.0 * scale);
-
-                        Self::metric_card(
-                            ui,
-                            "Storage",
-                            &format!(
-                                "{:.1}% used  |  {:.1} GB free",
-                                self.storage_percent, self.storage_free_gb
-                            ),
-                            self.storage_percent,
-                            STORAGE_ACCENT,
-                            scale,
-                        );
-
-                        ui.add_space(14.0 * scale);
-                        ui.label(
-                            RichText::new("Metrics refresh every second")
-                                .size(12.0 * scale)
-                                .color(MUTED),
-                        );
-                    });
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("CPU").size(label_size).color(TEXT_MUTED));
+                ui.label(
+                    egui::RichText::new(format!("{:.1}%", self.cpu_usage))
+                        .size(label_size)
+                        .strong(),
+                );
             });
+            draw_graph(ui, &self.cpu_hist, graph_h, CPU_COLOR, CPU_FILL);
+
+            ui.add_space(10.0);
+
+            let ram_pct = pct(self.ram_used, self.ram_total);
+            ui.horizontal(|ui| {
+                ui.label(
+                    egui::RichText::new("Memory")
+                        .size(label_size)
+                        .color(TEXT_MUTED),
+                );
+                ui.label(
+                    egui::RichText::new(format!(
+                        "{:.1} / {:.1} GB ({:.0}%)",
+                        self.ram_used, self.ram_total, ram_pct
+                    ))
+                    .size(label_size)
+                    .strong(),
+                );
+            });
+            draw_graph(ui, &self.ram_hist, graph_h, RAM_COLOR, RAM_FILL);
+
+            ui.add_space(10.0);
+
+            let disk_pct = pct(self.disk_used, self.disk_total);
+            ui.horizontal(|ui| {
+                ui.label(
+                    egui::RichText::new("Storage")
+                        .size(label_size)
+                        .color(TEXT_MUTED),
+                );
+                ui.label(
+                    egui::RichText::new(format!(
+                        "{:.0} / {:.0} GB ({:.1}%)",
+                        self.disk_used, self.disk_total, disk_pct
+                    ))
+                    .size(label_size)
+                    .strong(),
+                );
+            });
+            draw_graph(ui, &self.storage_hist, graph_h, STORAGE_COLOR, STORAGE_FILL);
+        });
     }
 }
 
-fn main() -> eframe::Result<()> {
+fn pct(used: f64, total: f64) -> f32 {
+    if total > 0.0 {
+        ((used / total) * 100.0).clamp(0.0, 100.0) as f32
+    } else {
+        0.0
+    }
+}
+
+fn push_history(buf: &mut VecDeque<f32>, val: f32) {
+    if buf.len() >= HISTORY_LEN {
+        buf.pop_front();
+    }
+    buf.push_back(val);
+}
+
+fn draw_graph(
+    ui: &mut egui::Ui,
+    samples: &VecDeque<f32>,
+    height: f32,
+    stroke_color: egui::Color32,
+    fill_color: egui::Color32,
+) {
+    let (rect, _) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), height),
+        egui::Sense::hover(),
+    );
+
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
+
+    let painter = ui.painter();
+    let rounding = 4.0;
+
+    painter.rect_filled(rect, rounding, PANEL_BG);
+    painter.rect_stroke(
+        rect,
+        rounding,
+        egui::Stroke::new(1.0, BORDER),
+        egui::StrokeKind::Inside,
+    );
+
+    for step in [0.25, 0.5, 0.75] {
+        let y = rect.bottom() - rect.height() * step;
+        painter.line_segment(
+            [egui::pos2(rect.left() + 1.0, y), egui::pos2(rect.right() - 1.0, y)],
+            egui::Stroke::new(1.0, BORDER.linear_multiply(0.6)),
+        );
+    }
+
+    if samples.len() < 2 {
+        return;
+    }
+
+    let step_x = rect.width() / (samples.len() - 1) as f32;
+    let mut points = Vec::with_capacity(samples.len());
+    let mut mesh = egui::Mesh::default();
+
+    for (i, &val) in samples.iter().enumerate() {
+        let x = rect.left() + (i as f32 * step_x);
+        let y = rect.bottom() - (val / 100.0) * rect.height();
+        let top = egui::pos2(x, y);
+        let bottom = egui::pos2(x, rect.bottom() - 1.0);
+
+        points.push(top);
+
+        let idx = mesh.vertices.len() as u32;
+        mesh.colored_vertex(top, fill_color);
+        mesh.colored_vertex(bottom, fill_color);
+
+        if i > 0 {
+            mesh.add_triangle(idx - 2, idx - 1, idx);
+            mesh.add_triangle(idx - 1, idx + 1, idx);
+        }
+    }
+
+    painter.add(egui::Shape::mesh(mesh));
+    painter.add(egui::Shape::line(points, egui::Stroke::new(1.75, stroke_color)));
+}
+
+fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("SysScope")
-            .with_inner_size([640.0, 500.0])
-            .with_min_inner_size([400.0, 400.0]),
-        persist_window: false,
+            .with_inner_size([560.0, 520.0])
+            .with_min_inner_size([380.0, 360.0]),
         ..Default::default()
     };
 
     eframe::run_native(
         "SysScope",
         options,
-        Box::new(|_creation_context| Ok(Box::new(SysScope::new()))),
+        Box::new(|cc| Ok(Box::new(SysScope::new(cc)))),
     )
 }
+
