@@ -1,37 +1,31 @@
 use eframe::egui;
-use std::collections::VecDeque;
 use std::path::Path;
 use std::time::{Duration, Instant};
 use sysinfo::{Disks, System};
 
-const BG: egui::Color32 = egui::Color32::from_rgb(15, 17, 21);
-const PANEL_BG: egui::Color32 = egui::Color32::from_rgb(24, 27, 34);
-const BORDER: egui::Color32 = egui::Color32::from_rgb(45, 50, 62);
-const TEXT_PRIMARY: egui::Color32 = egui::Color32::from_rgb(230, 234, 240);
-const TEXT_MUTED: egui::Color32 = egui::Color32::from_rgb(140, 148, 165);
+const BG: egui::Color32 = egui::Color32::from_rgb(18, 20, 26);
+const BOX_BG: egui::Color32 = egui::Color32::from_rgb(26, 30, 38);
+const BOX_BORDER: egui::Color32 = egui::Color32::from_rgb(50, 56, 70);
+const TEXT_COLOR: egui::Color32 = egui::Color32::from_rgb(235, 238, 245);
+const SUBTEXT_COLOR: egui::Color32 = egui::Color32::from_rgb(145, 152, 168);
 
-const CPU_COLOR: egui::Color32 = egui::Color32::from_rgb(56, 189, 248);
-const CPU_FILL: egui::Color32 = egui::Color32::from_rgba_premultiplied(56, 189, 248, 35);
+const CPU_LINE: egui::Color32 = egui::Color32::from_rgb(66, 165, 245);
+const RAM_LINE: egui::Color32 = egui::Color32::from_rgb(76, 175, 80);
+const DISK_LINE: egui::Color32 = egui::Color32::from_rgb(255, 167, 38);
 
-const RAM_COLOR: egui::Color32 = egui::Color32::from_rgb(52, 211, 153);
-const RAM_FILL: egui::Color32 = egui::Color32::from_rgba_premultiplied(52, 211, 153, 35);
-
-const STORAGE_COLOR: egui::Color32 = egui::Color32::from_rgb(251, 191, 36);
-const STORAGE_FILL: egui::Color32 = egui::Color32::from_rgba_premultiplied(251, 191, 36, 35);
-
-const HISTORY_LEN: usize = 60;
-const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
+const MAX_POINTS: usize = 60;
+const GB: f64 = 1024.0 * 1024.0 * 1024.0;
 
 struct SysScope {
     sys: System,
     disks: Disks,
-    last_tick: Instant,
+    last_update: Instant,
 
-    cpu_hist: VecDeque<f32>,
-    ram_hist: VecDeque<f32>,
-    storage_hist: VecDeque<f32>,
+    cpu_data: Vec<f32>,
+    ram_data: Vec<f32>,
+    disk_data: Vec<f32>,
 
-    cpu_usage: f32,
+    cpu_pct: f32,
     ram_used: f64,
     ram_total: f64,
     disk_used: f64,
@@ -42,59 +36,70 @@ impl SysScope {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let mut visuals = egui::Visuals::dark();
         visuals.panel_fill = BG;
-        visuals.override_text_color = Some(TEXT_PRIMARY);
+        visuals.override_text_color = Some(TEXT_COLOR);
         cc.egui_ctx.set_visuals(visuals);
 
         let mut app = Self {
             sys: System::new_all(),
             disks: Disks::new_with_refreshed_list(),
-            last_tick: Instant::now(),
-            cpu_hist: VecDeque::from(vec![0.0; HISTORY_LEN]),
-            ram_hist: VecDeque::from(vec![0.0; HISTORY_LEN]),
-            storage_hist: VecDeque::from(vec![0.0; HISTORY_LEN]),
-            cpu_usage: 0.0,
+            last_update: Instant::now(),
+            cpu_data: vec![0.0; MAX_POINTS],
+            ram_data: vec![0.0; MAX_POINTS],
+            disk_data: vec![0.0; MAX_POINTS],
+            cpu_pct: 0.0,
             ram_used: 0.0,
             ram_total: 0.0,
             disk_used: 0.0,
             disk_total: 0.0,
         };
-        app.refresh();
+        app.update_stats();
         app
     }
 
-    fn refresh(&mut self) {
+    fn update_stats(&mut self) {
         self.sys.refresh_cpu_usage();
         self.sys.refresh_memory();
         self.disks.refresh(true);
 
-        self.cpu_usage = self.sys.global_cpu_usage().clamp(0.0, 100.0);
-        push_history(&mut self.cpu_hist, self.cpu_usage);
+        self.cpu_pct = self.sys.global_cpu_usage().clamp(0.0, 100.0);
+        add_point(&mut self.cpu_data, self.cpu_pct);
 
-        self.ram_used = self.sys.used_memory() as f64 / GIB;
-        self.ram_total = self.sys.total_memory() as f64 / GIB;
-        push_history(&mut self.ram_hist, pct(self.ram_used, self.ram_total));
+        self.ram_used = self.sys.used_memory() as f64 / GB;
+        self.ram_total = self.sys.total_memory() as f64 / GB;
+        let ram_pct = if self.ram_total > 0.0 {
+            ((self.ram_used / self.ram_total) * 100.0) as f32
+        } else {
+            0.0
+        };
+        add_point(&mut self.ram_data, ram_pct);
 
-        let root = self
+        let main_disk = self
             .disks
             .iter()
             .find(|d| d.mount_point() == Path::new("/"))
             .or_else(|| self.disks.first());
 
-        if let Some(d) = root {
-            let total = d.total_space() as f64;
-            let used = total - d.available_space() as f64;
-            self.disk_used = used / GIB;
-            self.disk_total = total / GIB;
+        if let Some(disk) = main_disk {
+            let total = disk.total_space() as f64;
+            let free = disk.available_space() as f64;
+            self.disk_used = (total - free) / GB;
+            self.disk_total = total / GB;
         }
-        push_history(&mut self.storage_hist, pct(self.disk_used, self.disk_total));
+
+        let disk_pct = if self.disk_total > 0.0 {
+            ((self.disk_used / self.disk_total) * 100.0) as f32
+        } else {
+            0.0
+        };
+        add_point(&mut self.disk_data, disk_pct);
     }
 }
 
 impl eframe::App for SysScope {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        if self.last_tick.elapsed() >= Duration::from_secs(1) {
-            self.refresh();
-            self.last_tick = Instant::now();
+        if self.last_update.elapsed() >= Duration::from_secs(1) {
+            self.update_stats();
+            self.last_update = Instant::now();
         }
         ctx.request_repaint_after(Duration::from_secs(1));
 
@@ -103,88 +108,64 @@ impl eframe::App for SysScope {
             .inner_margin(16.0);
 
         egui::CentralPanel::default().frame(frame).show(ctx, |ui| {
-            ui.label(egui::RichText::new("SysScope").size(26.0).strong());
+            ui.heading(egui::RichText::new("SysScope").size(24.0));
             ui.add_space(10.0);
 
-            let label_size = 17.0;
-            let reserved_for_labels = 145.0;
-            let graph_h = ((ui.available_height() - reserved_for_labels) / 3.0).max(55.0);
+            let graph_height = ((ui.available_height() - 145.0) / 3.0).max(55.0);
 
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("CPU").size(label_size).color(TEXT_MUTED));
+                ui.label(egui::RichText::new("CPU").size(17.0).color(SUBTEXT_COLOR));
                 ui.label(
-                    egui::RichText::new(format!("{:.1}%", self.cpu_usage))
-                        .size(label_size)
+                    egui::RichText::new(format!("{:.1}%", self.cpu_pct))
+                        .size(17.0)
                         .strong(),
                 );
             });
-            draw_graph(ui, &self.cpu_hist, graph_h, CPU_COLOR, CPU_FILL);
+            draw_chart(ui, &self.cpu_data, graph_height, CPU_LINE);
 
             ui.add_space(10.0);
 
-            let ram_pct = pct(self.ram_used, self.ram_total);
+            let ram_pct = (self.ram_used / self.ram_total.max(0.1)) * 100.0;
             ui.horizontal(|ui| {
-                ui.label(
-                    egui::RichText::new("Memory")
-                        .size(label_size)
-                        .color(TEXT_MUTED),
-                );
+                ui.label(egui::RichText::new("Memory").size(17.0).color(SUBTEXT_COLOR));
                 ui.label(
                     egui::RichText::new(format!(
                         "{:.1} / {:.1} GB ({:.0}%)",
                         self.ram_used, self.ram_total, ram_pct
                     ))
-                    .size(label_size)
+                    .size(17.0)
                     .strong(),
                 );
             });
-            draw_graph(ui, &self.ram_hist, graph_h, RAM_COLOR, RAM_FILL);
+            draw_chart(ui, &self.ram_data, graph_height, RAM_LINE);
 
             ui.add_space(10.0);
 
-            let disk_pct = pct(self.disk_used, self.disk_total);
+            let disk_pct = (self.disk_used / self.disk_total.max(0.1)) * 100.0;
             ui.horizontal(|ui| {
-                ui.label(
-                    egui::RichText::new("Storage")
-                        .size(label_size)
-                        .color(TEXT_MUTED),
-                );
+                ui.label(egui::RichText::new("Storage").size(17.0).color(SUBTEXT_COLOR));
                 ui.label(
                     egui::RichText::new(format!(
                         "{:.0} / {:.0} GB ({:.1}%)",
                         self.disk_used, self.disk_total, disk_pct
                     ))
-                    .size(label_size)
+                    .size(17.0)
                     .strong(),
                 );
             });
-            draw_graph(ui, &self.storage_hist, graph_h, STORAGE_COLOR, STORAGE_FILL);
+            draw_chart(ui, &self.disk_data, graph_height, DISK_LINE);
         });
     }
 }
 
-fn pct(used: f64, total: f64) -> f32 {
-    if total > 0.0 {
-        ((used / total) * 100.0).clamp(0.0, 100.0) as f32
-    } else {
-        0.0
+fn add_point(history: &mut Vec<f32>, value: f32) {
+    if history.len() >= MAX_POINTS {
+        history.remove(0);
     }
+    history.push(value.clamp(0.0, 100.0));
 }
 
-fn push_history(buf: &mut VecDeque<f32>, val: f32) {
-    if buf.len() >= HISTORY_LEN {
-        buf.pop_front();
-    }
-    buf.push_back(val);
-}
-
-fn draw_graph(
-    ui: &mut egui::Ui,
-    samples: &VecDeque<f32>,
-    height: f32,
-    stroke_color: egui::Color32,
-    fill_color: egui::Color32,
-) {
+fn draw_chart(ui: &mut egui::Ui, values: &[f32], height: f32, color: egui::Color32) {
     let (rect, _) = ui.allocate_exact_size(
         egui::vec2(ui.available_width(), height),
         egui::Sense::hover(),
@@ -195,52 +176,43 @@ fn draw_graph(
     }
 
     let painter = ui.painter();
-    let rounding = 4.0;
 
-    painter.rect_filled(rect, rounding, PANEL_BG);
+    painter.rect_filled(rect, 4.0, BOX_BG);
     painter.rect_stroke(
         rect,
-        rounding,
-        egui::Stroke::new(1.0, BORDER),
+        4.0,
+        egui::Stroke::new(1.0, BOX_BORDER),
         egui::StrokeKind::Inside,
     );
 
-    for step in [0.25, 0.5, 0.75] {
-        let y = rect.bottom() - rect.height() * step;
+    let grid_color = egui::Color32::from_rgba_unmultiplied(50, 56, 70, 140);
+    for pct in [0.25, 0.5, 0.75] {
+        let y = rect.bottom() - rect.height() * pct;
         painter.line_segment(
             [egui::pos2(rect.left() + 1.0, y), egui::pos2(rect.right() - 1.0, y)],
-            egui::Stroke::new(1.0, BORDER.linear_multiply(0.6)),
+            egui::Stroke::new(1.0, grid_color),
         );
     }
 
-    if samples.len() < 2 {
+    if values.len() < 2 {
         return;
     }
 
-    let step_x = rect.width() / (samples.len() - 1) as f32;
-    let mut points = Vec::with_capacity(samples.len());
-    let mut mesh = egui::Mesh::default();
+    let step_x = rect.width() / (values.len() - 1) as f32;
+    let fill_color = color.gamma_multiply(0.15);
+    let mut points = Vec::with_capacity(values.len());
 
-    for (i, &val) in samples.iter().enumerate() {
+    for (i, &val) in values.iter().enumerate() {
         let x = rect.left() + (i as f32 * step_x);
         let y = rect.bottom() - (val / 100.0) * rect.height();
         let top = egui::pos2(x, y);
         let bottom = egui::pos2(x, rect.bottom() - 1.0);
 
         points.push(top);
-
-        let idx = mesh.vertices.len() as u32;
-        mesh.colored_vertex(top, fill_color);
-        mesh.colored_vertex(bottom, fill_color);
-
-        if i > 0 {
-            mesh.add_triangle(idx - 2, idx - 1, idx);
-            mesh.add_triangle(idx - 1, idx + 1, idx);
-        }
+        painter.line_segment([top, bottom], egui::Stroke::new(step_x.ceil(), fill_color));
     }
 
-    painter.add(egui::Shape::mesh(mesh));
-    painter.add(egui::Shape::line(points, egui::Stroke::new(1.75, stroke_color)));
+    painter.add(egui::Shape::line(points, egui::Stroke::new(1.75, color)));
 }
 
 fn main() -> eframe::Result {
@@ -258,4 +230,3 @@ fn main() -> eframe::Result {
         Box::new(|cc| Ok(Box::new(SysScope::new(cc)))),
     )
 }
-
